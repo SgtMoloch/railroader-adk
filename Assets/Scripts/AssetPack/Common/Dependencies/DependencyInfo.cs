@@ -48,18 +48,25 @@ namespace AssetPack.Common.Dependencies
             // Parse version constraints (if any)
             for (int i = 1; i < parts.Length; i++)
             {
+                var constraintString = parts[i];
+                if (IsBareOperator(constraintString) && i + 1 < parts.Length)
+                    constraintString += parts[++i];
+
                 try
                 {
-                    constraints.Add(VersionConstraint.Parse(parts[i]));
+                    constraints.Add(VersionConstraint.Parse(constraintString));
                 }
                 catch (Exception ex)
                 {
-                    throw new ArgumentException($"Failed to parse version constraint '{parts[i]}' in dependency '{dependencyString}'", ex);
+                    throw new ArgumentException($"Failed to parse version constraint '{constraintString}' in dependency '{dependencyString}'", ex);
                 }
             }
 
             return new DependencyInfo(identifier, type, constraints);
         }
+
+        private static bool IsBareOperator(string s) =>
+            s is ">=" or "<=" or "==" or ">" or "<" or "~" or "^";
 
         /// <summary>
         /// Checks if the given version satisfies all constraints.
