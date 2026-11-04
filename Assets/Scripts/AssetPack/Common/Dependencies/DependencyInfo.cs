@@ -8,7 +8,7 @@ namespace AssetPack.Common.Dependencies
     /// <summary>
     /// Represents a parsed dependency with version constraints.
     /// Format: "domain/identifier [constraint1] [constraint2] ..."
-    /// Example: "rr/core >=2025.2.0 <2025.3.0"
+    /// Example: "rr/game >=0.6.0 <0.7.0"
     /// </summary>
     public class DependencyInfo
     {
@@ -31,27 +31,17 @@ namespace AssetPack.Common.Dependencies
         }
 
         /// <summary>
-        /// Parses a dependency string like "rr/core >=2025.2.0 <2025.3.0" into DependencyInfo.
+        /// Parses a dependency string like "rr/game >=0.6.0 <0.7.0" into DependencyInfo.
         /// </summary>
         public static DependencyInfo Parse(string dependencyString, DependencyType type)
         {
             if (string.IsNullOrWhiteSpace(dependencyString))
                 throw new ArgumentException("Dependency string cannot be null or empty", nameof(dependencyString));
 
-            var parts = dependencyString.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0)
-                throw new ArgumentException("Dependency string cannot be empty", nameof(dependencyString));
-
-            var identifier = parts[0];
+            var identifier = Tokenize(dependencyString, out var constraintStrings);
             var constraints = new List<VersionConstraint>();
-
-            // Parse version constraints (if any)
-            for (int i = 1; i < parts.Length; i++)
+            foreach (var constraintString in constraintStrings)
             {
-                var constraintString = parts[i];
-                if (IsBareOperator(constraintString) && i + 1 < parts.Length)
-                    constraintString += parts[++i];
-
                 try
                 {
                     constraints.Add(VersionConstraint.Parse(constraintString));
@@ -63,6 +53,51 @@ namespace AssetPack.Common.Dependencies
             }
 
             return new DependencyInfo(identifier, type, constraints);
+        }
+
+        /// <summary>
+        /// Why <paramref name="dependencyString"/> would not load, or null if <see cref="Parse"/> accepts it and its
+        /// identifier is a well-formed pack identifier.
+        /// </summary>
+        public static string DescribeProblem(string dependencyString)
+        {
+            var identifier = Tokenize(dependencyString ?? "", out var constraintStrings);
+            var identifierProblem = IdentifierRules.DescribeProblem(IdentifierKind.Pack, identifier);
+            if (identifierProblem != null)
+                return identifierProblem;
+
+            foreach (var constraintString in constraintStrings)
+            {
+                try
+                {
+                    VersionConstraint.Parse(constraintString);
+                }
+                catch (Exception)
+                {
+                    return $"'{constraintString}' is not a version constraint. Use e.g. '>=0.6.0', '<0.7.0', '~0.6.0' or '^0.6.0'";
+                }
+            }
+
+            return null;
+        }
+
+        /// <returns>The identifier, or null if <paramref name="dependencyString"/> has no tokens.</returns>
+        private static string Tokenize(string dependencyString, out List<string> constraintStrings)
+        {
+            var parts = dependencyString.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            constraintStrings = new List<string>();
+            if (parts.Length == 0)
+                return null;
+
+            for (int i = 1; i < parts.Length; i++)
+            {
+                var constraintString = parts[i];
+                if (IsBareOperator(constraintString) && i + 1 < parts.Length)
+                    constraintString += parts[++i];
+                constraintStrings.Add(constraintString);
+            }
+
+            return parts[0];
         }
 
         private static bool IsBareOperator(string s) =>

@@ -81,27 +81,16 @@ namespace AssetPack.Editor
             }
         }
 
-        /// <summary>
-        /// Validates that a dependency identifier is well-formed.
-        /// Expected format: "domain/pack-name" (e.g., "rr/core", "steam-123456/my-pack")
-        /// </summary>
-        private bool IsValidDependencyIdentifier(string identifier)
+        private static void ThrowIfInvalidDependency(string dependency)
         {
-            if (string.IsNullOrWhiteSpace(identifier))
-                return false;
-
-            // Use existing utility method for consistent parsing
-            if (!Utilities.TryParseDomainAsset(identifier, out var domain, out var packName))
-                return false;
-
-            // Both domain and pack name must be non-empty
-            return !string.IsNullOrWhiteSpace(domain) && !string.IsNullOrWhiteSpace(packName);
+            var problem = DependencyInfo.DescribeProblem(dependency);
+            if (problem != null)
+                throw new ArgumentException($"Invalid dependency '{dependency}'. {problem}");
         }
 
         public void AddRequiredDependency(string dependency)
         {
-            if (!IsValidDependencyIdentifier(dependency))
-                throw new ArgumentException($"Invalid dependency identifier: '{dependency}'. Expected format: 'domain/pack-name'");
+            ThrowIfInvalidDependency(dependency);
 
             EnsureDependencies();
             if (_info.Dependencies.Required == null)
@@ -118,8 +107,7 @@ namespace AssetPack.Editor
 
         public void AddOptionalDependency(string dependency)
         {
-            if (!IsValidDependencyIdentifier(dependency))
-                throw new ArgumentException($"Invalid dependency identifier: '{dependency}'. Expected format: 'domain/pack-name'");
+            ThrowIfInvalidDependency(dependency);
 
             EnsureDependencies();
             if (_info.Dependencies.Optional == null)
@@ -136,8 +124,7 @@ namespace AssetPack.Editor
 
         public void AddIncompatibleDependency(string dependency)
         {
-            if (!IsValidDependencyIdentifier(dependency))
-                throw new ArgumentException($"Invalid dependency identifier: '{dependency}'. Expected format: 'domain/pack-name'");
+            ThrowIfInvalidDependency(dependency);
 
             EnsureDependencies();
             if (_info.Dependencies.Incompatible == null)
@@ -160,25 +147,35 @@ namespace AssetPack.Editor
         /// <summary>
         /// Identifiers of the required packs, without version constraints ("acme/base >=1.0" is "acme/base").
         /// </summary>
-        public IEnumerable<string> RequiredPackIdentifiers()
+        public IEnumerable<string> RequiredPackIdentifiers() =>
+            PackIdentifiers(GetRequiredDependencies(), DependencyInfo.DependencyType.Required);
+
+        /// <summary>
+        /// Identifiers of the optional packs, without version constraints.
+        /// </summary>
+        public IEnumerable<string> OptionalPackIdentifiers() =>
+            PackIdentifiers(GetOptionalDependencies(), DependencyInfo.DependencyType.Optional);
+
+        private IEnumerable<string> PackIdentifiers(List<string> dependencies, DependencyInfo.DependencyType type)
         {
-            foreach (var dependency in GetRequiredDependencies())
+            var field = $"dependencies.{type.ToString().ToLowerInvariant()}";
+            foreach (var dependency in dependencies)
             {
                 if (string.IsNullOrWhiteSpace(dependency))
                 {
-                    Debug.LogWarning($"{Identifier}: ignoring a blank entry in dependencies.required");
+                    Debug.LogWarning($"{Identifier}: ignoring a blank entry in {field}");
                     continue;
                 }
 
                 string identifier;
                 try
                 {
-                    identifier = DependencyInfo.Parse(dependency, DependencyInfo.DependencyType.Required).Identifier;
+                    identifier = DependencyInfo.Parse(dependency, type).Identifier;
                 }
                 catch (ArgumentException e)
                 {
                     // The game rejects this pack at load anyway; the build shouldn't fail on another pack's account.
-                    Debug.LogWarning($"{Identifier}: invalid required dependency '{dependency}': {e.Message}");
+                    Debug.LogWarning($"{Identifier}: invalid {field} entry '{dependency}': {e.Message}");
                     identifier = dependency.Trim().Split(' ')[0];
                 }
                 yield return identifier;
@@ -350,46 +347,53 @@ namespace AssetPack.Editor
 
         #region Asset Management
 
-        private static class TypeFilters
+        /// <summary>
+        /// The assets the bundle names: those of the named types in the folders Build.json lists (the pack root
+        /// alone by default).
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Build.json is invalid, or a folder it lists names nothing.</exception>
+        public List<Asset> EnumerateAssets()
         {
-            public const string Prefab = "t:Prefab";
-            public const string Material = "t:Material";
-            public const string Texture2D = "t:Texture2D";
-            public const string AudioClip = "t:AudioClip";
-        }
+            var packRoot = PathForAssetPackSource();
+            var assets = new List<Asset>();
+            if (!Directory.Exists(packRoot))
+                return assets;
 
-        private static readonly (string TypeFilter, string DisplayName)[] AssetTypes =
-        {
-            (TypeFilters.Prefab, "Prefab"),
-            (TypeFilters.Material, "Material"),
-            (TypeFilters.Texture2D, "Texture"),
-            (TypeFilters.AudioClip, "Audio"),
-        };
-
-        public IEnumerable<Asset> EnumerateAssets()
-        {
-            var pathForAssetPackSource = PathForAssetPackSource();
-            if (!Directory.Exists(pathForAssetPackSource))
-                yield break;
-
-            foreach (var (typeFilter, displayName) in AssetTypes)
+            var settings = AssetPackBuildSettings.Load(packRoot);
+            var seen = new HashSet<string>();
+            foreach (var folder in settings.Folders)
             {
-                var guids = AssetDatabase.FindAssets(typeFilter, new[] { pathForAssetPackSource });
-                foreach (var guid in guids)
+                var folderPath = folder.Path == "." ? packRoot : $"{packRoot}/{folder.Path}";
+                var countBefore = assets.Count;
+                foreach (var (searchFilter, _, displayName) in BundleAssetRules.NamedTypes)
                 {
-                    var assetPath = AssetDatabase.GUIDToAssetPath(guid);
-                    // Only include assets directly in the pack folder, not subdirectories
-                    var assetDir = StandardizePathSeparators(Path.GetDirectoryName(assetPath));
-                    if (assetDir != pathForAssetPackSource)
-                        continue;
-                    // FindAssets returns an .fbx under t:Prefab, t:Material and t:Texture2D
-                    if (BundleAssetRules.IsModelFile(assetPath))
-                        continue;
-                    var assetIdentifier = Path.GetFileNameWithoutExtension(assetPath);
-                    var filename = Path.GetFileName(assetPath);
-                    yield return new Asset(assetIdentifier, displayName, filename);
+                    foreach (var guid in AssetDatabase.FindAssets(searchFilter, new[] { folderPath }))
+                    {
+                        var assetPath = AssetDatabase.GUIDToAssetPath(guid);
+                        var inFolder = folder.Recursive
+                            ? assetPath.StartsWith(folderPath + "/", StringComparison.Ordinal)
+                            : StandardizePathSeparators(Path.GetDirectoryName(assetPath)) == folderPath;
+                        if (!inFolder)
+                            continue;
+                        // FindAssets returns an .fbx under t:Prefab, t:Material and t:Texture2D
+                        if (BundleAssetRules.IsModelFile(assetPath))
+                            continue;
+                        if (!seen.Add(assetPath))
+                            continue;
+                        // A filter also matches sub-assets, such as a shader graph's preview material.
+                        var mainTypeName = BundleAssetRules.NamedTypeDisplayName(
+                            AssetDatabase.GetMainAssetTypeAtPath(assetPath)) ?? displayName;
+                        assets.Add(new Asset(Path.GetFileNameWithoutExtension(assetPath), mainTypeName,
+                            assetPath.Substring(packRoot.Length + 1)));
+                    }
                 }
+
+                if (settings.IsListed && assets.Count == countBefore)
+                    throw new InvalidOperationException(
+                        $"{Identifier}: {Filenames.Build} lists \"{folder}\", which holds no prefab, material, " +
+                        "texture, audio clip or shader.");
             }
+            return assets;
         }
 
         private static string StandardizePathSeparators(string path)
@@ -399,53 +403,35 @@ namespace AssetPack.Editor
 
         #endregion
 
-        /// <summary>Path to this exact asset, built from its filename. No lookup.</summary>
-        public string PathForAsset(Asset asset)
-        {
-            var filename = asset.filename;
-            if (string.IsNullOrEmpty(asset.filename))
-            {
-                Debug.Log($"Asset {asset.name} missing filename - re-save pack - assuming .prefab");
-                filename = asset.name + ".prefab";
-            }
-            var basePath = PathForAssetPackSource();
-            return StandardizePathSeparators(Path.Combine(basePath, filename));
-        }
+        public string PathForAsset(Asset asset) => $"{PathForAssetPackSource()}/{asset.path}";
 
-        /// <summary>
-        /// Path to the first asset matching the identifier. It's a lookup, so duplicate identifiers
-        /// (foo.prefab + foo.fbx) resolve to just one. Prefer <see cref="PathForAsset(Asset)"/> when
-        /// you already hold the asset.
-        /// </summary>
-        private string FindAssetPath(string assetIdentifier)
+        public void SelectAsset(Asset asset)
         {
-            // Try to find the asset by enumerating
-            var asset = EnumerateAssets().FirstOrDefault(a => a.name == assetIdentifier);
-            if (asset.name != null)
-                return PathForAsset(asset);
-
-            // Fallback to Unity AssetDatabase search
-            var basePath = PathForAssetPackSource();
-            var guids = AssetDatabase.FindAssets(assetIdentifier, new[] {basePath});
-            if (guids.Length != 1)
-                throw new Exception($"Unexpected number of assets for {Identifier}: {guids.Length}");
-            return AssetDatabase.GUIDToAssetPath(guids[0]);
-        }
-
-        public void SelectAsset(string assetIdentifier)
-        {
-            var asset = AssetDatabase.LoadMainAssetAtPath(FindAssetPath(assetIdentifier));
-            Selection.activeObject = asset;
-            EditorGUIUtility.PingObject(asset);
+            var mainAsset = AssetDatabase.LoadMainAssetAtPath(PathForAsset(asset));
+            Selection.activeObject = mainAsset;
+            EditorGUIUtility.PingObject(mainAsset);
         }
         
         #region Build
 
-        public static void BuildBundles(string basePath, List<AssetPackEditorStore> assetPackStores)
+        /// <summary>How a build treats an asset that references another pack's file it can't link to.</summary>
+        public enum ViolationSeverity
         {
+            Warning,
+            Error
+        }
+
+        /// <param name="knownStores">Every pack whose source the project holds, built or not, so a reference into
+        /// any of them is checked against that pack.</param>
+        public static void BuildBundles(string basePath, List<AssetPackEditorStore> assetPackStores,
+            IEnumerable<AssetPackEditorStore> knownStores, ViolationSeverity violationSeverity)
+        {
+            ThrowOnDuplicateIdentifiers(assetPackStores);
+
             var numBundles = assetPackStores.Count;
             var buildPaths = new string[numBundles];
             var packAnalyses = new List<AssetPackTextureBudgetAnalyzer.PackTextureAnalysis>();
+            var crossPackChecks = new List<(AssetPackEditorStore Store, IReadOnlyCollection<string> NamedPaths)>();
 
             // Some packs have no assets (only Definitions.json, scripts, etc.) and produce no bundle.
             var bundleBuilds = new Dictionary<int, AssetBundleBuild>();
@@ -471,12 +457,21 @@ namespace AssetPack.Editor
                     }
                 }
 
-                var build = store.MakeAssetBundleBuild(assetPackStores);
+                var build = store.MakeAssetBundleBuild();
                 if (build.HasValue)
                 {
                     bundleBuilds[index] = build.Value;
                 }
+
+                if (!store.IsReferencePack)
+                {
+                    store.WarnOnUnresolvedDefinitionReferences(build?.addressableNames ?? Array.Empty<string>());
+                    if (build.HasValue)
+                        crossPackChecks.Add((store, build.Value.assetNames));
+                }
             }
+
+            ReportCrossPackReferences(crossPackChecks, assetPackStores.Concat(knownStores), violationSeverity);
 
             // Build the bundle into a temporary directory so that we can easily take only the bundle file.
             // Note that the BuildAssetBundle method determines the name of the bundle. This determines both the name
@@ -500,13 +495,12 @@ namespace AssetPack.Editor
                         continue;
 
                     var buildPath = buildPaths[index];
-                    var sourceFileName = Path.Combine(tempBuildPath, assetBundleBuild.assetBundleName);
+                    // Unity writes the bundle under its lowercased name.
+                    var sourceFileName = Path.Combine(tempBuildPath, assetBundleBuild.assetBundleName.ToLowerInvariant());
                     var destFileName = Path.Combine(buildPath, Filenames.AssetBundle);
                     if (!File.Exists(sourceFileName))
-                    {
-                        Debug.LogError($"Bundle file not found: {sourceFileName}");
-                        continue;
-                    }
+                        throw new Exception($"Pack {assetPackStores[index].Identifier}: the build produced no bundle " +
+                                            $"at {sourceFileName}");
                     Debug.Log($"Copy bundle: {sourceFileName} to {destFileName}");
                     File.Copy(sourceFileName, destFileName, true);
                 }
@@ -561,77 +555,190 @@ namespace AssetPack.Editor
             AssetPackTextureBudgetAnalyzer.GenerateTextureBudgetReport(packAnalyses);
         }
 
-        private AssetBundleBuild? MakeAssetBundleBuild(List<AssetPackEditorStore> allPacks)
+        private static void ThrowOnDuplicateIdentifiers(IEnumerable<AssetPackEditorStore> stores)
         {
-            var assets = EnumerateAssets().ToList();
+            // Ignoring case, as Unity lowercases bundle names.
+            var duplicates = stores
+                .GroupBy(store => store.Identifier, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Count() > 1)
+                .ToList();
+            if (duplicates.Count > 0)
+                throw new Exception("Packs in the build share an identifier, so their bundles would collide:\n" +
+                                    string.Join("\n", duplicates.Select(group =>
+                                        $"  {group.Key}: {string.Join(", ", group.Select(store => store.SourcePath))}")));
+        }
+
+        private AssetBundleBuild? MakeAssetBundleBuild()
+        {
+            var assets = EnumerateAssets();
             Debug.Log($"Building asset bundle for pack {Identifier} with {assets.Count} assets");
 
-            var bundleAssets = assets.Select(asset => PathForAsset(asset)).Where(assetPath =>
-            {
-                if (File.Exists(assetPath)) return true;
-                Debug.LogWarning($"Asset not found: {assetPath}, will be skipped.");
-                return false;
-            }).ToList();
-
-            if (bundleAssets.Count == 0)
+            if (assets.Count == 0)
             {
                 Debug.Log($"Asset pack {Identifier} has no assets; skipping bundle.");
                 return null;
             }
 
-            // Give the bundle a unique name, based on the hash of the assets.
-            // If two bundles are loaded with the same name (even with a different filename), Unity will fail to load the second one:
-            // "The AssetBundle 'bundle' can't be loaded because another AssetBundle with the same files is already loaded."
-            // By using the hash we hopefully make it possible to load two asset bundles containing the same assets (but different versions).
-            // This would be desirable when overriding an internal asset.
-            var hash = new Hash128();
+            var assetPaths = assets.Select(PathForAsset).ToArray();
+            var missing = assetPaths.Where(path => !File.Exists(path)).ToList();
+            if (missing.Count > 0)
+                throw new Exception($"Pack {Identifier} lists assets that aren't on disk:\n  " +
+                                    string.Join("\n  ", missing));
 
-            // Determine if this is a "shared" pack: a pack that OTHER packs depend on
-            // Shared packs include their asset dependencies in the bundle
-            // rr/shared always is: every pack requires it through rr/game, and references only resolve against
-            // the shipped bundle under the same bundle name.
-            var isSharedPack = Identifier == GamePackDependencyHelper.PackIdentifierShared
-                || allPacks.Any(otherPack =>
-                    otherPack.Identifier != this.Identifier &&
-                    otherPack.RequiredPackIdentifiers().Contains(this.Identifier));
-
-            if (isSharedPack)
-            {
-                Debug.Log($"Pack {Identifier} is a shared pack");
-            }
-
-            var packRoot = PathForAssetPackSource();
-            var absorbsOutsidePack = Identifier == GamePackDependencyHelper.PackIdentifierShared;
-            var otherPackRoots = allPacks
-                .Where(otherPack => otherPack != this)
-                .Select(otherPack => otherPack.PathForAssetPackSource())
-                .ToList();
-
-            foreach (var asset in bundleAssets.ToList())
-            {
-                hash.Append(AssetDatabase.GetAssetDependencyHash(asset).ToString());
-                if (!isSharedPack)
-                    continue;
-
-                var deps = AssetDatabase.GetDependencies(asset, false)
-                    .Where(path => BundleAssetRules.ShouldAbsorb(path, packRoot, absorbsOutsidePack, otherPackRoots))
-                    .ToArray();
-                Debug.Log($"Asset {asset} has {deps.Length} dependencies:\n{(string.Join("\n", deps))}");
-                bundleAssets.AddRange(deps);
-            }
-
-            var assetNames = bundleAssets.Distinct().ToArray();
-            ThrowOnAmbiguousNames(assetNames);
+            ThrowOnAmbiguousNames(assetPaths);
             if (!IsReferencePack)
-                WarnOnModelEmbeddedMaterials(assetNames);
-
-            var bundleName = isSharedPack ? Identifier : $"{Identifier}-{hash}";
+                WarnOnModelEmbeddedMaterials(assetPaths);
 
             return new()
             {
-                assetBundleName = bundleName,
-                assetNames = assetNames
+                assetBundleName = Identifier,
+                assetNames = assetPaths,
+                // Pack-relative, so the bundle's names don't depend on where the pack was built.
+                addressableNames = assets.Select(asset => asset.path).ToArray()
             };
+        }
+
+        private BundleAssetRules.KnownPack AsKnownPack(IReadOnlyCollection<string> namedPaths = null) =>
+            new BundleAssetRules.KnownPack(Identifier, PathForAssetPackSource(),
+                () => namedPaths ?? EnumerateAssets().Select(PathForAsset));
+
+        /// <summary>
+        /// Checks the references <paramref name="stores"/> make into other packs as a build does, without building:
+        /// warns about copies, and reports what can't link by <paramref name="severity"/>.
+        /// </summary>
+        /// <param name="knownStores">Every other pack whose source the project holds.</param>
+        public static void CheckCrossPackReferences(IReadOnlyList<AssetPackEditorStore> stores,
+            IEnumerable<AssetPackEditorStore> knownStores, ViolationSeverity severity)
+        {
+            var checks = stores
+                .Where(store => !store.IsReferencePack)
+                .Select(store => (store, (IReadOnlyCollection<string>)store.EnumerateAssets().Select(store.PathForAsset).ToList()))
+                .ToList();
+            ReportCrossPackReferences(checks, stores.Concat(knownStores), severity);
+        }
+
+        private static void ReportCrossPackReferences(
+            IReadOnlyList<(AssetPackEditorStore Store, IReadOnlyCollection<string> NamedPaths)> checks,
+            IEnumerable<AssetPackEditorStore> knownStores, ViolationSeverity severity)
+        {
+            var checkedNamedPaths = checks
+                .GroupBy(check => check.Store.PathForAssetPackSource())
+                .ToDictionary(group => group.Key, group => group.First().NamedPaths);
+            var knownPacks = knownStores
+                .GroupBy(store => store.PathForAssetPackSource())
+                .Select(group => group.First().AsKnownPack(checkedNamedPaths.GetValueOrDefault(group.Key)))
+                .ToList();
+            var dependencyCache = new Dictionary<string, string[]>();
+            var reports = checks
+                .Select(check => check.Store.CheckCrossPackReferences(check.NamedPaths, knownPacks, dependencyCache))
+                .Where(report => report != null)
+                .ToList();
+
+            if (reports.Count > 0 && severity == ViolationSeverity.Error)
+                throw new Exception(string.Join("\n\n", reports));
+            foreach (var report in reports)
+                Debug.LogWarning(report);
+        }
+
+        /// <summary>
+        /// Walks every named asset's dependencies, stopping at links, and warns about copies. Unity silently
+        /// copies an unnamed file from another pack, and silently drops a link into a pack that isn't loaded.
+        /// </summary>
+        /// <returns>The references that can't link, as one report, or null if there are none.</returns>
+        private string CheckCrossPackReferences(IEnumerable<string> namedPaths,
+            IReadOnlyList<BundleAssetRules.KnownPack> knownPacks, Dictionary<string, string[]> dependencyCache)
+        {
+            var self = knownPacks.First(known => known.Root == PathForAssetPackSource());
+            var required = GamePackDependencyHelper.DirectRequirements(_info, RequiredPackIdentifiers());
+            var optional = new HashSet<string>(OptionalPackIdentifiers());
+            var verdicts = new Dictionary<string, BundleAssetRules.DependencyVerdict>();
+            var violations = new List<(string Dependency, string FirstReferrer, string Reason)>();
+            var copies = new Dictionary<string, string>();
+            var violationsReachedFrom = new Dictionary<string, HashSet<string>>();
+
+            HashSet<string> ViolationsReachedFrom(string assetPath, string namedPath)
+            {
+                if (violationsReachedFrom.TryGetValue(assetPath, out var reached))
+                    return reached;
+                // Registered before the walk so a cycle terminates (members may undercount each other's violations).
+                reached = new HashSet<string>();
+                violationsReachedFrom[assetPath] = reached;
+
+                if (!dependencyCache.TryGetValue(assetPath, out var dependencies))
+                    dependencyCache[assetPath] = dependencies = AssetDatabase.GetDependencies(assetPath, false);
+                foreach (var dependency in dependencies)
+                {
+                    if (!verdicts.TryGetValue(dependency, out var verdict))
+                    {
+                        verdict = BundleAssetRules.ClassifyDependency(dependency, self, required, optional,
+                            knownPacks, AssetDatabase.GetMainAssetTypeAtPath);
+                        verdicts[dependency] = verdict;
+                        if (verdict.Kind == BundleAssetRules.DependencyKind.Violation)
+                            violations.Add((dependency, namedPath, verdict.Reason));
+                        else if (verdict.Kind is BundleAssetRules.DependencyKind.Copy
+                                 or BundleAssetRules.DependencyKind.OutsidePacks)
+                            copies[dependency] = $"  {namedPath} -> {dependency}: {verdict.Reason}";
+                    }
+
+                    if (verdict.Kind == BundleAssetRules.DependencyKind.Violation)
+                        reached.Add(dependency);
+                    else if (verdict.Descend)
+                        reached.UnionWith(ViolationsReachedFrom(dependency, namedPath));
+                }
+                return reached;
+            }
+
+            var reach = new Dictionary<string, int>();
+            foreach (var namedPath in namedPaths)
+                foreach (var dependency in ViolationsReachedFrom(namedPath, namedPath))
+                    reach[dependency] = reach.GetValueOrDefault(dependency) + 1;
+
+            if (copies.Count > 0)
+                Debug.LogWarning($"Pack {Identifier}'s bundle will carry its own copy of these files from outside the pack:\n" + string.Join("\n", copies.Values));
+
+            if (violations.Count == 0)
+                return null;
+            var lines = violations.Select(violation =>
+            {
+                var others = reach.GetValueOrDefault(violation.Dependency) - 1;
+                var referrers = others > 0
+                    ? $"{violation.FirstReferrer} and {others} more named asset{(others == 1 ? "" : "s")}"
+                    : violation.FirstReferrer;
+                return $"  {violation.Dependency}: {violation.Reason} (reached from {referrers})";
+            });
+            return $"Pack {Identifier} references files in other packs that its bundle can't link to:\n" +
+                   string.Join("\n", lines);
+        }
+
+        /// <summary>
+        /// A "./name" reference that matches nothing in the pack would otherwise only show up in game, as a missing
+        /// model or sound.
+        /// </summary>
+        private void WarnOnUnresolvedDefinitionReferences(IEnumerable<string> namedRelativePaths)
+        {
+            var sourcePath = PathForAssetPackSource();
+            var definitionsPath = Path.Combine(sourcePath, Filenames.Definitions);
+            if (!File.Exists(definitionsPath))
+                return;
+
+            List<string> unresolved;
+            try
+            {
+                unresolved = BundleAssetRules.FindUnresolvedLocalReferences(File.ReadAllText(definitionsPath),
+                    namedRelativePaths,
+                    name => File.Exists(Path.Combine(sourcePath, "Data", name)) ||
+                            File.Exists(Path.Combine(sourcePath, "Scripts", name + ".rl")));
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"Pack {Identifier}: couldn't scan {definitionsPath} for asset references: {e.Message}");
+                return;
+            }
+
+            if (unresolved.Count > 0)
+                Debug.LogWarning($"Pack {Identifier}: {Filenames.Definitions} references assets the pack doesn't " +
+                                 "name, define or hold under Data/ or Scripts/. If they sit in a subfolder, list " +
+                                 $"it in {Filenames.Build}:\n  " + string.Join("\n  ", unresolved.Select(name => "./" + name)));
         }
 
         private void ThrowOnAmbiguousNames(IEnumerable<string> assetNames)

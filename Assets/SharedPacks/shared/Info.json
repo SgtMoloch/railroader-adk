@@ -2,7 +2,7 @@
   "identifier": "rr/shared",
   "name": "Shared Assets",
   "author": "Giraffe Lab LLC",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "Assets Copyright Giraffe Lab LLC; Configuration and scripts CC0",
   "dependencies": {
     "required": []

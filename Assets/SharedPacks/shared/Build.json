@@ -1,0 +1,5 @@
+{
+  "assets": {
+    "folders": [".", "Ballast", "Chain", "Coal", "Water", "WheelTread", "Window", "Shader"]
+  }
+}

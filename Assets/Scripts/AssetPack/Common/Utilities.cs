@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using UnityEngine;
 
@@ -140,69 +139,6 @@ namespace AssetPack.Common
             }
         }
 
-        /// <summary>
-        /// Sanitizes a string to create a valid asset pack identifier.
-        /// Replaces whitespace with hyphens, collapses multiple hyphens, and removes all characters
-        /// except lowercase letters (a-z), digits (0-9), hyphens (-), and periods (.).
-        /// </summary>
-        /// <param name="str">The string to sanitize. Can be null.</param>
-        /// <returns>
-        /// Sanitized identifier containing only [a-z0-9-.], or null if input is null, or empty string on error.
-        /// </returns>
-        /// <remarks>
-        /// NOTE: Does NOT convert uppercase to lowercase - uppercase letters are removed as invalid characters.
-        /// Callers should convert to lowercase before calling if case-insensitive sanitization is needed.
-        /// </remarks>
-        public static string ValidateIdentifier(string str)
-        {
-            if (str == null)
-                return null;
-            try
-            {
-                str = Regex.Replace(str, @"\s+", "-");
-                str = Regex.Replace(str, @"-+", "-");
-                str = Regex.Replace(str, @"[^a-z0-9-\.]", "");
-                return str;
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"Error validating identifier: {str}");
-                #if DEBUG
-                Debug.LogException(e);
-                #endif
-                return "";
-            }
-        }
-
-        private static readonly Regex IdentifierPartRegex = new(@"\A[a-z0-9][a-z0-9.-]*\z", RegexOptions.Compiled);
-
-        /// <summary>
-        /// Checks if an identifier is valid in the 'domain/name' format. Each part must start with a
-        /// lowercase letter or digit and continue with lowercase letters, digits, hyphens or dots.
-        /// </summary>
-        /// <param name="identifier">The identifier to validate (e.g., "my-domain/my-asset")</param>
-        /// <returns>True if the identifier is valid, false otherwise</returns>
-        /// <remarks>
-        /// Matched directly rather than by asking whether <see cref="ValidateIdentifier"/> would rewrite
-        /// the string: that sanitizer also collapses runs of hyphens, so it rejects a well-formed
-        /// "flatcar04--test". A leading digit is allowed because shipped content uses it
-        /// ("rr/1860s-farm-house"); pack identifiers are the stricter case and are checked by
-        /// <see cref="DevPackScaffolder.IsValidIdentifier"/>.
-        /// </remarks>
-        public static bool IsValidDomainIdentifier(string identifier)
-        {
-            if (string.IsNullOrWhiteSpace(identifier))
-                return false;
-
-            if (!TryParseDomainAsset(identifier, out var domain, out var name))
-                return false;
-
-            if (string.IsNullOrWhiteSpace(domain) || string.IsNullOrWhiteSpace(name))
-                return false;
-
-            return IdentifierPartRegex.IsMatch(domain) && IdentifierPartRegex.IsMatch(name);
-        }
-
     }
 
     public static class ScriptPathHelpers
@@ -237,5 +173,6 @@ namespace AssetPack.Common
         public const string AssetBundle = "Bundle";
         public const string Info = "Info.json";
         public const string Definitions = "Definitions.json";
+        public const string Build = "Build.json";
     }
 }
