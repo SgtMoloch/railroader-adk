@@ -75,7 +75,7 @@ Keep your `ModDev` and ADK directories clean. Save to Storage and discard packs 
 
 ## Prerequisites
 
-- **Unity 6** (6000.3) -- the ADK currently uses 6000.3.26f1. Install it via [Unity Hub](https://unity.com/download).
+- **Unity 6** (6000.3) -- the ADK currently uses 6000.3.28f1. Install it via [Unity Hub](https://unity.com/download).
   - A Unity license is required. The free Personal license is appropriate for most modders -- check [Unity's license terms](https://unity.com/legal/terms-of-service/software) for eligibility.
 - **Railroader** installed, so you have a `Documents/Railroader/` directory for testing.
 
