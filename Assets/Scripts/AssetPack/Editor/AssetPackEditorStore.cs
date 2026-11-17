@@ -423,8 +423,11 @@ namespace AssetPack.Editor
 
         /// <param name="knownStores">Every pack whose source the project holds, built or not, so a reference into
         /// any of them is checked against that pack.</param>
+        /// <param name="bundleCachePath">Where to keep Unity's bundle output between builds so unchanged bundles
+        /// are skipped. Null builds every bundle from scratch in a throwaway directory.</param>
         public static void BuildBundles(string basePath, List<AssetPackEditorStore> assetPackStores,
-            IEnumerable<AssetPackEditorStore> knownStores, ViolationSeverity violationSeverity)
+            IEnumerable<AssetPackEditorStore> knownStores, ViolationSeverity violationSeverity,
+            string bundleCachePath = null)
         {
             ThrowOnDuplicateIdentifiers(assetPackStores);
 
@@ -473,18 +476,26 @@ namespace AssetPack.Editor
 
             ReportCrossPackReferences(crossPackChecks, assetPackStores.Concat(knownStores), violationSeverity);
 
-            // Build the bundle into a temporary directory so that we can easily take only the bundle file.
+            // Build the bundles into a directory of their own so that we can easily take only the bundle file.
             // Note that the BuildAssetBundle method determines the name of the bundle. This determines both the name
             // inside the bundle, but also the filename. For loading purposes we want the name to be stable, so we
             // copy only that file (ignoring the .manifest and other files) and give it a stable name.
-            var tempBuildPath = Path.Combine(Application.temporaryCachePath, Guid.NewGuid().ToString());
+            var incremental = bundleCachePath != null;
+            var outputPath = incremental
+                ? bundleCachePath
+                : Path.Combine(Application.temporaryCachePath, Guid.NewGuid().ToString());
             try
             {
-                Directory.CreateDirectory(tempBuildPath);
+                if (incremental)
+                    PrepareBundleCache(bundleCachePath, bundleBuilds.Values);
+                Directory.CreateDirectory(outputPath);
 
                 if (bundleBuilds.Count > 0)
                 {
-                    BuildAssetBundles(tempBuildPath, bundleBuilds.Values.ToArray());
+                    var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                    BuildAssetBundles(outputPath, bundleBuilds.Values.ToArray(), forceRebuild: !incremental);
+                    Debug.Log($"BuildAssetBundles ({(incremental ? "incremental" : "full")}, " +
+                              $"{bundleBuilds.Count} bundles) took {stopwatch.Elapsed.TotalSeconds:N1}s");
                 }
 
                 // Copy the built bundles into their respective local locations:
@@ -496,7 +507,7 @@ namespace AssetPack.Editor
 
                     var buildPath = buildPaths[index];
                     // Unity writes the bundle under its lowercased name.
-                    var sourceFileName = Path.Combine(tempBuildPath, assetBundleBuild.assetBundleName.ToLowerInvariant());
+                    var sourceFileName = Path.Combine(outputPath, assetBundleBuild.assetBundleName.ToLowerInvariant());
                     var destFileName = Path.Combine(buildPath, Filenames.AssetBundle);
                     if (!File.Exists(sourceFileName))
                         throw new Exception($"Pack {assetPackStores[index].Identifier}: the build produced no bundle " +
@@ -507,7 +518,8 @@ namespace AssetPack.Editor
             }
             finally
             {
-                Directory.Delete(tempBuildPath, true);
+                if (!incremental && Directory.Exists(outputPath))
+                    Directory.Delete(outputPath, true);
             }
 
             for (var index = 0; index < numBundles; index++)
@@ -785,15 +797,37 @@ namespace AssetPack.Editor
             }
         }
 
-        private static void BuildAssetBundles(string directory, AssetBundleBuild[] buildMap)
+        private static void BuildAssetBundles(string directory, AssetBundleBuild[] buildMap, bool forceRebuild)
         {
-            var manifest = BuildPipeline.BuildAssetBundles(directory, buildMap,
-                BuildAssetBundleOptions.ForceRebuildAssetBundle
-                | BuildAssetBundleOptions.ChunkBasedCompression // LZ4: lossless, smaller download, cheap on-demand decompress
-                | BuildAssetBundleOptions.StrictMode,
-                BuildTarget);
+            var options = BuildAssetBundleOptions.ChunkBasedCompression // LZ4: lossless, smaller download, cheap on-demand decompress
+                          | BuildAssetBundleOptions.StrictMode;
+            if (forceRebuild)
+                options |= BuildAssetBundleOptions.ForceRebuildAssetBundle;
+            var manifest = BuildPipeline.BuildAssetBundles(directory, buildMap, options, BuildTarget);
             if (manifest == null)
                 throw new Exception("BuildAssetBundles returned null manifest");
+        }
+
+        private const string BundleCacheStampFilename = "bundle-set.txt";
+
+        // A bundle's content depends on which other bundles are in the same build (an asset in no listed bundle is
+        // copied into every bundle that uses it), so the cache only carries over between builds of the same set.
+        private static void PrepareBundleCache(string cachePath, IEnumerable<AssetBundleBuild> builds)
+        {
+            var stamp = string.Join("\n", new[] { Application.unityVersion, BuildTarget.ToString() }
+                .Concat(builds.Select(build => build.assetBundleName.ToLowerInvariant())
+                    .OrderBy(name => name, StringComparer.Ordinal)));
+            var stampPath = Path.Combine(cachePath, BundleCacheStampFilename);
+            if (File.Exists(stampPath) && File.ReadAllText(stampPath) == stamp)
+                return;
+
+            if (Directory.Exists(cachePath))
+            {
+                Debug.Log($"Bundle set changed since the last build; clearing the bundle cache at {cachePath}");
+                Directory.Delete(cachePath, true);
+            }
+            Directory.CreateDirectory(cachePath);
+            File.WriteAllText(stampPath, stamp);
         }
 
         private static BuildTarget BuildTarget
