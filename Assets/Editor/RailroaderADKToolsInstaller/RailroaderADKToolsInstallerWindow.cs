@@ -85,10 +85,11 @@ namespace Railroader.ADKToolsInstaller
         private void OnGUI()
         {
             EditorGUILayout.Space(8);
-            EditorGUILayout.LabelField("Railroader ADK Tools — Source Updater", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("Railroader ADK Tools — Source Updater v1.0.4", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox(
                 "Managed folders are declared by each release ZIP, not hardcoded into this updater. " +
-                "The installer stages, backs up, and replaces only those toolkit-owned folders.",
+                "The installer stages, backs up, and replaces only those toolkit-owned folders. " +
+                "ADKTools.Release.json at the ZIP root is expected and supported.",
                 MessageType.Info);
 
             Rect dropArea = GUILayoutUtility.GetRect(0f, 66f, GUILayout.ExpandWidth(true));
@@ -269,6 +270,25 @@ namespace Railroader.ADKToolsInstaller
             return manifest;
         }
 
+        // Unity records directory GUIDs in sibling .meta files. A release may
+        // carry metadata for shared parent folders, such as Authoring.meta,
+        // even though only Authoring/Colorizer is managed by this installer.
+        // Such metadata is safe to accept, but must NEVER be extracted or
+        // installed: the existing project's parent folder GUID belongs to it.
+        private static bool IsSharedParentMetadata(string path, IEnumerable<string> managedDirectories)
+        {
+            if (!path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string directory = path.Substring(0, path.Length - ".meta".Length);
+            foreach (string managed in managedDirectories)
+            {
+                if (managed.StartsWith(directory + "/", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         private static PackageInfo InspectZip(string zipPath)
         {
             var info = new PackageInfo();
@@ -340,14 +360,14 @@ namespace Railroader.ADKToolsInstaller
                         break;
                     }
                 }
-                // Old releases included this shared parent metadata file; never install it.
-                bool legacyParentMeta = info.IsLegacy &&
-                                        name == AssetPackRelative + "/Authoring.meta";
-                if (!owned && !legacyParentMeta)
+                // Accept metadata for ancestors of managed directories in any
+                // release format, but do not overwrite shared parent GUIDs.
+                bool sharedParentMeta = IsSharedParentMetadata(name, info.ManagedDirectories);
+                if (!owned && !sharedParentMeta)
                     throw new InvalidDataException("Unexpected ZIP path outside managed directories: " + name);
                 if (!AllowedExtensions.Contains(Path.GetExtension(name)))
                     throw new InvalidDataException("Not a source/metadata file: " + name);
-                if (legacyParentMeta) continue;
+                if (sharedParentMeta) continue;
                 info.Paths.Add(name);
                 if (name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) info.MetadataCount++;
                 else
@@ -541,11 +561,11 @@ namespace Railroader.ADKToolsInstaller
             {
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
-                    if (entry.FullName == ManifestName) continue;
-                    if (!wanted.Remove(entry.FullName) &&
-                        !(package.IsLegacy && entry.FullName == AssetPackRelative + "/Authoring.meta"))
+                    if (entry.FullName == ManifestName ||
+                        IsSharedParentMetadata(entry.FullName, package.ManagedDirectories))
+                        continue; // Never copy shared ancestor folder metadata.
+                    if (!wanted.Remove(entry.FullName))
                         throw new InvalidDataException("Package changed or unexpected entry: " + entry.FullName);
-                    if (!package.Paths.Contains(entry.FullName)) continue; // shared legacy parent meta
                     string target = Path.Combine(staging,
                         entry.FullName.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(target));

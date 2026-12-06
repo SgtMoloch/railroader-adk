@@ -48,6 +48,15 @@ namespace Railroader.AssetTools
         private readonly RailroaderDefinitionCopier.RoadNumberOverrides appearanceOverrides =
             new RailroaderDefinitionCopier.RoadNumberOverrides();
         private RailroaderStarterDefinitionKind definitionKind = RailroaderStarterDefinitionKind.Truck;
+        private bool createLoadModelDefinition;
+        private string lastLoadModelPrefabName;
+        private readonly RailroaderLoadModelDefinitionOptions loadModelOptions =
+            new RailroaderLoadModelDefinitionOptions();
+        private static readonly string[] NewModelDefinitionKinds =
+        {
+            "Truck", "Car", "Diesel Locomotive", "Steam Locomotive", "Prop",
+            "Static Load Model", "Linear Load Model"
+        };
         private string definitionName = "";
         private bool buildMaterials;  // Intentionally DEFAULT OFF, per the importer workflow.
         private bool setupAnimations = true; // ADK AnimationMap setup on the animated FBX root.
@@ -87,6 +96,35 @@ namespace Railroader.AssetTools
             cachedSources = null;
             cachedLinkedStyles.Clear();
             cachedColliderSources = null;
+        }
+
+        // Preserve user-entered load IDs when the prefab name changes. Only update
+        // defaults that still match the previous imported model name.
+        private void UpdateLoadModelDefaults()
+        {
+            string current = (prefabName ?? "").Trim();
+            if (string.Equals(lastLoadModelPrefabName, current, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(loadModelOptions.IdentifierName) ||
+                string.Equals(loadModelOptions.IdentifierName,
+                    lastLoadModelPrefabName + ".load", StringComparison.OrdinalIgnoreCase))
+            {
+                loadModelOptions.IdentifierName = current.Length == 0 ? "" : current + ".load";
+            }
+
+            if (string.IsNullOrWhiteSpace(loadModelOptions.DisplayName) ||
+                string.Equals(loadModelOptions.DisplayName,
+                    RailroaderStarterDefinitions.DisplayName(lastLoadModelPrefabName) + " Load",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                loadModelOptions.DisplayName = current.Length == 0
+                    ? "" : RailroaderStarterDefinitions.DisplayName(current) + " Load";
+            }
+
+            lastLoadModelPrefabName = current;
         }
 
         private List<RailroaderDefinitionCopier.Choice> CopySources(string selectedPack, string kind)
@@ -299,85 +337,140 @@ namespace Railroader.AssetTools
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Definitions", EditorStyles.boldLabel);
             using (new EditorGUI.DisabledScope(fileExists || !validPack))
+            {
                 createDefinitionsFile = EditorGUILayout.ToggleLeft(
                     "Create Definitions.json if missing", createDefinitionsFile);
+            }
             EditorGUILayout.HelpBox(fileExists
-                ? "This pack already has Definitions.json. New model definitions are appended to its objects array."
+                ? "This pack already has Definitions.json. New definitions are appended to its objects array."
                 : "No Definitions.json detected. File creation is selected by default.", MessageType.None);
             using (new EditorGUI.DisabledScope(!fileExists && !createDefinitionsFile))
+            {
                 appendDefinitionEntry = EditorGUILayout.ToggleLeft(
-                    "Add starter definition for imported prefab (if missing)", appendDefinitionEntry);
+                    "Add definition for imported prefab (if missing)", appendDefinitionEntry);
+            }
+
+            bool loadModelSelected = importMode == RailroaderImportMode.NewModel &&
+                createLoadModelDefinition;
             if (appendDefinitionEntry && (fileExists || createDefinitionsFile))
             {
-                definitionKind = (RailroaderStarterDefinitionKind)EditorGUILayout.EnumPopup("Definition kind", definitionKind);
-                definitionName = EditorGUILayout.TextField("Display name", definitionName);
-                EditorGUILayout.HelpBox("Adds a starter entry for each new prefab. Existing entries are preserved.",
-                    MessageType.None);
-                List<RailroaderDefinitionCopier.Choice> sources;
-                try
+                if (importMode == RailroaderImportMode.NewModel)
                 {
-                    sources = CopySources(pack, definitionKind.ToString());
-                }
-                catch (Exception ex)
-                {
-                    sources = new List<RailroaderDefinitionCopier.Choice>();
-                    EditorGUILayout.HelpBox("Could not read existing definitions for copying: " + ex.Message,
-                        MessageType.Warning);
-                }
-                using (new EditorGUI.DisabledScope(sources.Count == 0))
-                    copyExistingDefinition = EditorGUILayout.ToggleLeft(
-                        "Copy settings from another model definition", copyExistingDefinition);
-                if (copyExistingDefinition && sources.Count > 0)
-                {
-                    copySourceIndex = Mathf.Clamp(copySourceIndex, 0, sources.Count - 1);
-                    copySourceIndex = EditorGUILayout.Popup("Copy from", copySourceIndex,
-                        sources.Select(x => x.Id).ToArray());
-                    EditorGUILayout.HelpBox("After creating a NEW definition, copies the selected model's " +
-                        "configuration (components, dimensions, animations, etc.). Keeps the new identifier, " +
-                        "display name and model reference. Preserves baked Colorizer settings. " +
-                        "Will not overwrite an existing definition. Disabled by default.", MessageType.Warning);
-                    if (definitionKind == RailroaderStarterDefinitionKind.Car)
+                    int selected = createLoadModelDefinition
+                        ? (loadModelOptions.Kind == RailroaderLoadModelKind.StaticLoadModel ? 5 : 6)
+                        : (int)definitionKind;
+                    selected = EditorGUILayout.Popup("Definition kind", selected, NewModelDefinitionKinds);
+                    createLoadModelDefinition = selected >= 5;
+                    loadModelSelected = createLoadModelDefinition;
+                    if (loadModelSelected)
                     {
-                        bool sourceHasStyles = SourceHasStyles(pack, sources[copySourceIndex].Id);
-                        copyLinkedCarStyles = EditorGUILayout.ToggleLeft(
-                            "Copy / create CarStyle and ReportingMark", copyLinkedCarStyles);
-                        newReportingMark = EditorGUILayout.TextField("New reporting mark", newReportingMark);
-                        if (copyLinkedCarStyles)
+                        loadModelOptions.Kind = selected == 5
+                            ? RailroaderLoadModelKind.StaticLoadModel
+                            : RailroaderLoadModelKind.LinearLoadModel;
+                    }
+                    else
+                    {
+                        definitionKind = (RailroaderStarterDefinitionKind)selected;
+                    }
+                }
+                else
+                {
+                    definitionKind = (RailroaderStarterDefinitionKind)EditorGUILayout.EnumPopup(
+                        "Definition kind", definitionKind);
+                }
+
+                if (loadModelSelected)
+                {
+                    UpdateLoadModelDefaults();
+                    RailroaderLoadModelDefinitionPreset.DrawOptions(loadModelOptions, false);
+                    if (!string.IsNullOrWhiteSpace(loadModelOptions.IdentifierName) && validPack)
+                    {
+                        EditorGUILayout.LabelField("Definition ID",
+                            RailroaderStarterDefinitions.DefinitionId(pack,
+                                loadModelOptions.IdentifierName.Trim()));
+                    }
+                    EditorGUILayout.HelpBox("Imports the FBX, creates its root prefab, then offers " +
+                        "a JSON review for the selected load-model definition. " +
+                        "This does not create car/truck colliders, Colorizer entries, or " +
+                        "an AnimationMap. Existing definitions are preserved.", MessageType.Info);
+                }
+                else
+                {
+                    definitionName = EditorGUILayout.TextField("Display name", definitionName);
+                    EditorGUILayout.HelpBox("Adds a starter entry for each new prefab. Existing entries are preserved.",
+                        MessageType.None);
+                    List<RailroaderDefinitionCopier.Choice> sources;
+                    try
+                    {
+                        sources = CopySources(pack, definitionKind.ToString());
+                    }
+                    catch (Exception ex)
+                    {
+                        sources = new List<RailroaderDefinitionCopier.Choice>();
+                        EditorGUILayout.HelpBox("Could not read existing definitions for copying: " + ex.Message,
+                            MessageType.Warning);
+                    }
+                    using (new EditorGUI.DisabledScope(sources.Count == 0))
+                    {
+                        copyExistingDefinition = EditorGUILayout.ToggleLeft(
+                            "Copy settings from another model definition", copyExistingDefinition);
+                    }
+                    if (copyExistingDefinition && sources.Count > 0)
+                    {
+                        copySourceIndex = Mathf.Clamp(copySourceIndex, 0, sources.Count - 1);
+                        copySourceIndex = EditorGUILayout.Popup("Copy from", copySourceIndex,
+                            sources.Select(x => x.Id).ToArray());
+                        EditorGUILayout.HelpBox("After creating a NEW definition, copies the selected model's " +
+                            "configuration (components, dimensions, animations, etc.). Keeps the new identifier, " +
+                            "display name and model reference. Preserves baked Colorizer settings. " +
+                            "Will not overwrite an existing definition. Disabled by default.", MessageType.Warning);
+                        if (definitionKind == RailroaderStarterDefinitionKind.Car)
                         {
-                            EditorGUILayout.HelpBox(sourceHasStyles
-                                ? "Enter the new livery's reporting mark to copy its CarStyle. " +
-                                  "Source numbering and decal styles are inherited unless overridden below."
-                                : "The source has no linked CarStyle. Enter a reporting mark to " +
-                                  "create a new CarStyle and ReportingMark, even without numbering " +
-                                  "or decal overrides. Leave blank to create neither.", MessageType.Info);
+                            bool sourceHasStyles = SourceHasStyles(pack, sources[copySourceIndex].Id);
+                            copyLinkedCarStyles = EditorGUILayout.ToggleLeft(
+                                "Copy / create CarStyle and ReportingMark", copyLinkedCarStyles);
+                            newReportingMark = EditorGUILayout.TextField("New reporting mark", newReportingMark);
+                            if (copyLinkedCarStyles)
+                            {
+                                EditorGUILayout.HelpBox(sourceHasStyles
+                                    ? "Enter the new livery's reporting mark to copy its CarStyle. " +
+                                      "Source numbering and decal styles are inherited unless overridden below."
+                                    : "The source has no linked CarStyle. Enter a reporting mark to " +
+                                      "create a new CarStyle and ReportingMark, even without numbering " +
+                                      "or decal overrides. Leave blank to create neither.", MessageType.Info);
+                            }
+                        }
+                        EditorGUILayout.LabelField("Optional numbering and decal overrides", EditorStyles.boldLabel);
+                        if (definitionKind == RailroaderStarterDefinitionKind.Car ||
+                            definitionKind == RailroaderStarterDefinitionKind.DieselLocomotive)
+                        {
+                            EditorGUILayout.HelpBox("Use the single Base road number field in the starter settings " +
+                                "below. Leave it blank to inherit the selected definition's value.", MessageType.None);
+                        }
+                        if (definitionKind == RailroaderStarterDefinitionKind.Car)
+                        {
+                            copiedSeriesName = EditorGUILayout.TextField("Numbering series key", copiedSeriesName);
+                            copiedSeriesStart = EditorGUILayout.TextField("Series start", copiedSeriesStart);
+                            copiedSeriesEnd = EditorGUILayout.TextField("Series end", copiedSeriesEnd);
+                            EditorGUILayout.HelpBox("Series key is the name inside carSeries (e.g. ACFR), not " +
+                                "the reporting mark. Leave it blank to edit the only existing series. " +
+                                "For a new series, enter a key, start, end, and reporting mark.", MessageType.None);
+                            RailroaderDefinitionOptionsUI.DrawDecalFinish(appearanceOverrides);
                         }
                     }
-                    EditorGUILayout.LabelField("Optional numbering and decal overrides", EditorStyles.boldLabel);
-                    if (definitionKind == RailroaderStarterDefinitionKind.Car ||
-                        definitionKind == RailroaderStarterDefinitionKind.DieselLocomotive)
+                    else if (copyExistingDefinition)
                     {
-                        EditorGUILayout.HelpBox("Use the single Base road number field in the starter settings " +
-                            "below. Leave it blank to inherit the selected definition's value.", MessageType.None);
-                    }
-                    if (definitionKind == RailroaderStarterDefinitionKind.Car)
-                    {
-                        copiedSeriesName = EditorGUILayout.TextField("Numbering series key", copiedSeriesName);
-                        copiedSeriesStart = EditorGUILayout.TextField("Series start", copiedSeriesStart);
-                        copiedSeriesEnd = EditorGUILayout.TextField("Series end", copiedSeriesEnd);
-                        EditorGUILayout.HelpBox("Series key is the name inside carSeries (e.g. ACFR), not " +
-                            "the reporting mark. Leave it blank to edit the only existing series. " +
-                            "For a new series, enter a key, start, end, and reporting mark.", MessageType.None);
-                        RailroaderDefinitionOptionsUI.DrawDecalFinish(appearanceOverrides);
+                        EditorGUILayout.HelpBox("No existing definition of this kind to copy. " +
+                            "The Importer will create a starter definition instead.", MessageType.Info);
                     }
                 }
-                else if (copyExistingDefinition)
-                    EditorGUILayout.HelpBox("No existing definition of this kind to copy. " +
-                        "The Importer will create a starter definition instead.", MessageType.Info);
             }
-            if (appendDefinitionEntry)
+            if (appendDefinitionEntry && !loadModelSelected)
+            {
                 RailroaderDefinitionOptionsUI.Draw(definitionKind, definitionOptions, prefabName,
                     validPack ? pack + "/" + prefabName + ".prefab" : null,
                     importMode != RailroaderImportMode.NewLiveryFromExistingModel);
+            }
             EditorGUILayout.HelpBox("Texture picker defaults to " + TextureBrowseDirectory() +
                 ". Select one model/livery export folder rather than the entire Substance export library.",
                 MessageType.None);
@@ -399,13 +492,24 @@ namespace Railroader.AssetTools
                 EditorGUILayout.HelpBox("Default: copy source assets, create/preserve a prefab, " +
                     "without placing it in the scene. You can build materials separately.", MessageType.None);
 
-            setupAnimations = EditorGUILayout.ToggleLeft(
-                "Set up AnimationMap from imported FBX clips (if available)", setupAnimations);
-            if (setupAnimations)
-                EditorGUILayout.HelpBox("Clips are mapped on the prefab's animated FBX root; existing " +
-                    "AnimationMap entries are preserved. Trucks get the required map even if no " +
-                    "clips are found. Use Railroader > Animation Builder to review or rename mappings.",
+            if (loadModelSelected)
+            {
+                EditorGUILayout.HelpBox("Load model imports skip AnimationMap setup and " +
+                    "car/truck-specific prefab setup. Add animation manually if your model needs it.",
                     MessageType.None);
+            }
+            else
+            {
+                setupAnimations = EditorGUILayout.ToggleLeft(
+                    "Set up AnimationMap from imported FBX clips (if available)", setupAnimations);
+                if (setupAnimations)
+                {
+                    EditorGUILayout.HelpBox("Clips are mapped on the prefab's animated FBX root; existing " +
+                        "AnimationMap entries are preserved. Trucks get the required map even if no " +
+                        "clips are found. Use Railroader > Animation Builder to review or rename mappings.",
+                        MessageType.None);
+                }
+            }
 
             bool hasModel = importMode == RailroaderImportMode.NewModel
                 ? !string.IsNullOrWhiteSpace(sourceModel) : selectedModel != null;
@@ -628,12 +732,20 @@ namespace Railroader.AssetTools
                     Debug.LogWarning("[Railroader Importer] No supported image files found in texture folder");
                 }
 
+                bool loadModelImport = !livery && createLoadModelDefinition;
                 bool definitionsPresent = File.Exists(RailroaderAssetPackTools.Absolute(pack + "/Definitions.json"));
+                if (appendDefinitionEntry && loadModelImport)
+                {
+                    // Validate before copying source files. The prefab isn't present until after import.
+                    RailroaderLoadModelDefinitionPreset.ValidateForImport(pack, cleanName, loadModelOptions);
+                }
+                string targetDefinitionId = appendDefinitionEntry && loadModelImport
+                    ? RailroaderStarterDefinitions.DefinitionId(pack, loadModelOptions.IdentifierName.Trim())
+                    : RailroaderStarterDefinitions.DefinitionId(pack, cleanName);
                 string copySourceId = null;
                 bool definitionAlreadyExists = definitionsPresent &&
-                    RailroaderDefinitionCopier.Exists(pack,
-                        RailroaderStarterDefinitions.DefinitionId(pack, cleanName));
-                if (appendDefinitionEntry && copyExistingDefinition && !definitionAlreadyExists)
+                    RailroaderDefinitionCopier.Exists(pack, targetDefinitionId);
+                if (appendDefinitionEntry && !loadModelImport && copyExistingDefinition && !definitionAlreadyExists)
                 {
                     var sources = RailroaderDefinitionCopier.Sources(pack, definitionKind.ToString());
                     if (sources.Count != 0)
@@ -746,29 +858,42 @@ namespace Railroader.AssetTools
                         : RailroaderMaterialService.BuildSingleModel(modelAssetPath,
                             textureRoot, shaderSelection, customShader);
                 }
+                // Load models have no car/truck starter components or generic Clickable collider.
                 // Livery colliders come from the selected prefab, never from a generic box.
-                bool clickable = !livery && definitionOptions.ClickableCollider &&
+                bool clickable = !loadModelImport && !livery && definitionOptions.ClickableCollider &&
                     (definitionKind == RailroaderStarterDefinitionKind.Car ||
                      definitionKind == RailroaderStarterDefinitionKind.DieselLocomotive);
-                bool truckMap = definitionKind == RailroaderStarterDefinitionKind.Truck && definitionOptions.TruckColor;
+                bool truckMap = !loadModelImport &&
+                    definitionKind == RailroaderStarterDefinitionKind.Truck && definitionOptions.TruckColor;
                 string prefabSetupAction = RailroaderPrefabSetup.Configure(actualPrefabPath, clickable, truckMap);
-                // Map animations BEFORE generating the starter definition so the editor can
-                // subsequently validate clipName references without guessing any behavior.
-                string animationAction = setupAnimations
+                // Map animations BEFORE generating a normal starter definition. Load models
+                // do not need the car/truck AnimationMap setup performed by this importer.
+                string animationAction = !loadModelImport && setupAnimations
                     ? RailroaderAnimationService.AutoSetup(actualPrefabPath,
                         definitionKind == RailroaderStarterDefinitionKind.Truck)
                     : "Not requested";
                 string containerAction = createDefinitionsFile
                     ? RailroaderStarterDefinitions.CreateEmptyFileIfMissing(pack)
                     : "Existing Definitions.json kept or creation not requested";
-                string definitionAction = appendDefinitionEntry
-                    ? RailroaderStarterDefinitions.CreateIfMissing(pack, cleanName, definitionKind,
-                        string.IsNullOrWhiteSpace(definitionName)
-                            ? RailroaderStarterDefinitions.DisplayName(cleanName) : definitionName.Trim(),
-                        definitionOptions, !livery)
-                    : "Not requested";
+                string definitionAction = "Not requested";
+                if (appendDefinitionEntry)
+                {
+                    if (loadModelImport)
+                    {
+                        definitionAction = RailroaderLoadModelDefinitionPreset.CreateIfMissing(
+                            pack, cleanName, loadModelOptions);
+                    }
+                    else
+                    {
+                        definitionAction = RailroaderStarterDefinitions.CreateIfMissing(pack, cleanName,
+                            definitionKind,
+                            string.IsNullOrWhiteSpace(definitionName)
+                                ? RailroaderStarterDefinitions.DisplayName(cleanName) : definitionName.Trim(),
+                            definitionOptions, !livery);
+                    }
+                }
                 string copiedSettingsAction = "Not requested";
-                if (appendDefinitionEntry && copyExistingDefinition &&
+                if (appendDefinitionEntry && !loadModelImport && copyExistingDefinition &&
                     !definitionAction.StartsWith("Definition creation canceled", StringComparison.Ordinal))
                 {
                     if (definitionAlreadyExists)

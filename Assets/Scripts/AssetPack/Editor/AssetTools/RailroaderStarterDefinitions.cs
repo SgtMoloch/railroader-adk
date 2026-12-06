@@ -65,7 +65,7 @@ namespace Railroader.AssetTools
         // The current 0.6 game build deserializes Definitions.json into
         // Model.Definition.Container, requiring an object root. The public docs
         // currently show an array, but the game rejects that array on load.
-        private static JArray LoadEntries(string path, out JToken root)
+        internal static JArray LoadEntries(string path, out JToken root)
         {
             if (!File.Exists(path) || string.IsNullOrWhiteSpace(File.ReadAllText(path)))
             {
@@ -366,6 +366,12 @@ namespace Railroader.AssetTools
     public sealed class RailroaderDefinitionStarter : EditorWindow
     {
         private string pack;
+        private int definitionModeIndex;
+        private readonly RailroaderLoadDefinitionOptions loadOptions = new RailroaderLoadDefinitionOptions();
+        private readonly RailroaderLoadModelDefinitionOptions loadModelOptions =
+            new RailroaderLoadModelDefinitionOptions();
+        private int loadModelPrefabIndex;
+        private string lastLoadModelSelected;
         private int prefabIndex;
         private int templateSourceIndex;
         private bool copyRelatedCarStyles = true;
@@ -399,15 +405,118 @@ namespace Railroader.AssetTools
             }
         }
 
+        private void DrawLoadContents()
+        {
+            EditorGUILayout.Space(5);
+            RailroaderLoadDefinitionPreset.DrawOptions(loadOptions);
+            if (!string.IsNullOrWhiteSpace(loadOptions.IdentifierName))
+            {
+                EditorGUILayout.LabelField("Definition ID",
+                    RailroaderStarterDefinitions.DefinitionId(pack, loadOptions.IdentifierName.Trim()));
+            }
+
+            EditorGUILayout.HelpBox("A scrollable JSON review opens before creating a load. " +
+                "Existing definitions will not be overwritten.", MessageType.Info);
+            if (GUILayout.Button("Convert Array to Container (v2.8 repair)"))
+            {
+                try
+                {
+                    status = RailroaderStarterDefinitions.ConvertArrayToContainer(pack);
+                }
+                catch (Exception ex)
+                {
+                    status = "Failed: " + ex.Message;
+                    RailroaderEditorFeedback.ShowError("Definition Starter", ex);
+                }
+            }
+            if (GUILayout.Button("Create Load Definition (if missing)", GUILayout.Height(30)))
+            {
+                try
+                {
+                    status = RailroaderLoadDefinitionPreset.CreateIfMissing(pack, loadOptions);
+                }
+                catch (Exception ex)
+                {
+                    status = "Failed: " + ex.Message;
+                    RailroaderEditorFeedback.ShowError("Load Definition", ex);
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                EditorGUILayout.HelpBox(status, MessageType.Info);
+            }
+        }
+
+        private void DrawLoadModelContents()
+        {
+            var prefabs = RailroaderAssetPackTools.RootPrefabs(pack);
+            if (prefabs.Count == 0)
+            {
+                EditorGUILayout.HelpBox("Import a load model prefab first; this pack has no " +
+                    "root prefabs.", MessageType.Warning);
+                return;
+            }
+
+            loadModelPrefabIndex = Mathf.Clamp(loadModelPrefabIndex, 0, prefabs.Count - 1);
+            var names = prefabs.Select(Path.GetFileNameWithoutExtension).ToArray();
+            loadModelPrefabIndex = EditorGUILayout.Popup("Load Model Prefab", loadModelPrefabIndex, names);
+            string chosen = names[loadModelPrefabIndex];
+            if (!string.Equals(lastLoadModelSelected, pack + "/" + chosen, StringComparison.Ordinal))
+            {
+                lastLoadModelSelected = pack + "/" + chosen;
+                loadModelOptions.IdentifierName = chosen + ".load";
+                loadModelOptions.DisplayName = RailroaderStarterDefinitions.DisplayName(chosen) + " Load";
+            }
+
+            RailroaderLoadModelDefinitionPreset.DrawOptions(loadModelOptions);
+            if (!string.IsNullOrWhiteSpace(loadModelOptions.IdentifierName))
+            {
+                EditorGUILayout.LabelField("Definition ID",
+                    RailroaderStarterDefinitions.DefinitionId(pack, loadModelOptions.IdentifierName.Trim()));
+            }
+            EditorGUILayout.HelpBox("Creates a visual load model using this prefab. " +
+                "The JSON review will open before changes are saved. " +
+                "Existing definitions will not be overwritten.", MessageType.Info);
+            if (GUILayout.Button("Create Load Model Definition (if missing)", GUILayout.Height(30)))
+            {
+                try
+                {
+                    status = RailroaderLoadModelDefinitionPreset.CreateIfMissing(pack,
+                        chosen, loadModelOptions);
+                }
+                catch (Exception ex)
+                {
+                    status = "Failed: " + ex.Message;
+                    RailroaderEditorFeedback.ShowError("Load Model Definition", ex);
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                EditorGUILayout.HelpBox(status, MessageType.Info);
+            }
+        }
+
         private void DrawContents()
         {
-            EditorGUILayout.HelpBox("Creates a starter definition for an existing root prefab. " +
-                "The current 0.6 game expects a JSON object containing an 'objects' array, " +
-                "despite the published docs showing a top-level array. " +
-                "Use Convert Array to Container to repair files created by v2.8.", MessageType.Info);
+            EditorGUILayout.HelpBox("Create a starter definition for a model, a freight " +
+                "Load commodity, or a visual Load Model. Railroader 0.6 expects an object root " +
+                "with an 'objects' array in Definitions.json. Use Convert Array to Container " +
+                "for older files.", MessageType.Info);
             pack = RailroaderAssetPackPicker.Draw("Asset Pack", pack);
             if (!RailroaderAssetPackTools.ValidPack(pack))
             {
+                return;
+            }
+            definitionModeIndex = GUILayout.Toolbar(definitionModeIndex,
+                new[] { "Model / Prefab", "Freight Load", "Load Model" });
+            if (definitionModeIndex == 1)
+            {
+                DrawLoadContents();
+                return;
+            }
+            if (definitionModeIndex == 2)
+            {
+                DrawLoadModelContents();
                 return;
             }
             var prefabs = RailroaderAssetPackTools.RootPrefabs(pack);
