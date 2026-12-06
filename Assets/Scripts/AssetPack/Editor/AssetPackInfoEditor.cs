@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AssetPack.Common;
+using AssetPack.Common.Dependencies;
 using AssetPack.Common.Versioning;
 
 namespace AssetPack.Editor
@@ -32,25 +33,8 @@ namespace AssetPack.Editor
 
         public ValidationResult ValidateIdentifier(string identifier)
         {
-            if (string.IsNullOrWhiteSpace(identifier))
-                return ValidationResult.Invalid("Identifier cannot be empty");
-
-            if (!Utilities.TryParseDomainAsset(identifier, out var domain, out var packName))
-                return ValidationResult.Invalid("Must be format 'domain/pack-name'");
-
-            if (string.IsNullOrWhiteSpace(domain) || string.IsNullOrWhiteSpace(packName))
-                return ValidationResult.Invalid("Domain and pack name must not be empty");
-
-            // Validate domain and pack name separately (slash is valid as separator)
-            var sanitizedDomain = Utilities.ValidateIdentifier(domain);
-            if (sanitizedDomain != domain)
-                return ValidationResult.Invalid("Domain contains invalid characters (use lowercase, digits, hyphens, dots only)");
-
-            var sanitizedPackName = Utilities.ValidateIdentifier(packName);
-            if (sanitizedPackName != packName)
-                return ValidationResult.Invalid("Pack name contains invalid characters (use lowercase, digits, hyphens, dots only)");
-
-            return ValidationResult.Valid();
+            var problem = IdentifierRules.DescribeProblem(IdentifierKind.Pack, identifier);
+            return problem == null ? ValidationResult.Valid() : ValidationResult.Invalid(problem);
         }
 
         /// <summary>
@@ -102,42 +86,17 @@ namespace AssetPack.Editor
 
         /// <summary>
         /// Validates one dependency entry: <c>domain/pack-name</c> optionally followed by
-        /// space-separated version constraints, e.g. <c>rr/core &gt;=2025.2.0 &lt;2025.3.0</c>.
-        /// Splits the same way <c>DependencyInfo.Parse</c> does at load, so an entry accepted here is
-        /// one the loader can parse.
+        /// space-separated version constraints, e.g. <c>rr/game &gt;=0.6.0 &lt;0.7.0</c>.
+        /// Checked by <see cref="DependencyInfo.DescribeProblem"/>, so an entry accepted here is one the loader
+        /// can parse.
         /// </summary>
         public ValidationResult ValidateDependency(string dependency)
         {
             if (string.IsNullOrWhiteSpace(dependency))
                 return ValidationResult.Invalid("Dependency cannot be empty");
 
-            var parts = dependency.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            var identifier = parts[0];
-
-            if (!Utilities.TryParseDomainAsset(identifier, out var domain, out var packName))
-                return ValidationResult.Invalid("Must be format 'domain/pack-name'");
-
-            if (string.IsNullOrWhiteSpace(domain) || string.IsNullOrWhiteSpace(packName))
-                return ValidationResult.Invalid("Domain and pack name must not be empty");
-
-            if (!Utilities.IsValidDomainIdentifier(identifier))
-                return ValidationResult.Invalid(
-                    "Domain and pack name may only use lowercase letters, digits, hyphens and dots");
-
-            for (var i = 1; i < parts.Length; i++)
-            {
-                try
-                {
-                    VersionConstraint.Parse(parts[i]);
-                }
-                catch (Exception)
-                {
-                    return ValidationResult.Invalid(
-                        $"'{parts[i]}' is not a version constraint. Use e.g. '>=2025.2.0', '<2026.0.0', '~2025.2.0' or '^2025.2.0'");
-                }
-            }
-
-            return ValidationResult.Valid();
+            var problem = DependencyInfo.DescribeProblem(dependency);
+            return problem == null ? ValidationResult.Valid() : ValidationResult.Invalid(problem);
         }
 
         public ValidationResult ValidateExportKey(string exportKey)

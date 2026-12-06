@@ -34,7 +34,7 @@ namespace AssetPack.Common.Versioning
         }
 
         /// <summary>
-        /// Parses a version constraint string like ">=2025.2.0" or "2025.2.0" (implicit ==).
+        /// Parses a version constraint string like ">=0.6.0" or "0.6.0" (implicit ==).
         /// </summary>
         public static VersionConstraint Parse(string constraintString)
         {

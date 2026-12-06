@@ -77,6 +77,10 @@ namespace AssetPack.Editor
         private List<PackRow> _rows = new List<PackRow>();
         private AssetPackEditorStore _selStore;
         private AssetPackInfoEditor _selEditor;
+        // EnumerateAssets queries the AssetDatabase and reads Build.json, too slow for every OnGUI pass.
+        private AssetPackEditorStore _assetsStore;
+        private List<Common.Asset> _assets;
+        private string _assetsError;
 
         private static readonly Color OkColor = new Color(0.42f, 0.72f, 0.45f);
         private static readonly Color WarnColor = new Color(0.85f, 0.66f, 0.22f);
@@ -148,6 +152,7 @@ namespace AssetPack.Editor
         private void Refresh(bool reloadSelected = false)
         {
             _rows = BuildRows();
+            _assetsStore = null;
 
             if (reloadSelected)
             {
@@ -1301,7 +1306,28 @@ namespace AssetPack.Editor
                 return;
             }
 
-            var assets = _selStore.EnumerateAssets().ToList();
+            if (_assetsStore != _selStore)
+            {
+                _assetsStore = _selStore;
+                _assets = null;
+                _assetsError = null;
+                try
+                {
+                    _assets = _selStore.EnumerateAssets();
+                }
+                catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    _assetsError = e.Message;
+                }
+            }
+
+            if (_assetsError != null)
+            {
+                EditorGUILayout.HelpBox(_assetsError, MessageType.Error);
+                return;
+            }
+
+            var assets = _assets;
             if (assets.Count == 0)
             {
                 GUILayout.Label("No assets in this pack.", EditorStyles.miniLabel);
@@ -1329,7 +1355,7 @@ namespace AssetPack.Editor
             var icon = exists
                 ? AssetDatabase.GetCachedIcon(path)
                 : EditorGUIUtility.IconContent("console.warnicon.sml").image;
-            var content = new GUIContent(asset.name, icon, exists ? path : path + "  (missing)");
+            var content = new GUIContent(asset.path, icon, exists ? path : path + "  (missing)");
 
             var rect = GUILayoutUtility.GetRect(content, AssetRowStyle, GUILayout.ExpandWidth(true));
             var isSelected = Selection.activeObject != null &&
@@ -1338,7 +1364,7 @@ namespace AssetPack.Editor
             var e = Event.current;
             if (e.type == EventType.MouseDown && e.button == 0 && rect.Contains(e.mousePosition))
             {
-                _selStore.SelectAsset(asset.name);
+                _selStore.SelectAsset(asset);
                 if (e.clickCount == 2 && exists)
                     AssetDatabase.OpenAsset(AssetDatabase.LoadMainAssetAtPath(path));
                 e.Use();
@@ -1759,7 +1785,8 @@ namespace AssetPack.Editor
                 SetStatus($"Build failed: {dir} has dependency errors. See the Console for details.");
                 return;
             }
-            AssetPackEditorStore.BuildBundles(buildPath, sorted);
+            AssetPackEditorStore.BuildBundles(buildPath, sorted, LoadAdkStores(),
+                AssetPackEditorStore.ViolationSeverity.Warning);
 
             Refresh(true);
             SetStatus($"Built {target.Identifier} -> ModDev");
@@ -1791,7 +1818,8 @@ namespace AssetPack.Editor
                     : "Build failed: every ADK pack has dependency errors. See the Console for details.");
                 return;
             }
-            AssetPackEditorStore.BuildBundles(buildPath, sorted);
+            AssetPackEditorStore.BuildBundles(buildPath, sorted, LoadAdkStores(),
+                AssetPackEditorStore.ViolationSeverity.Warning);
 
             Refresh(true);
             SetStatus(built == total

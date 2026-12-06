@@ -17,20 +17,6 @@ namespace AssetPack.Common
     public static class DevPackScaffolder
     {
         /// <summary>
-        /// True if <paramref name="identifier"/> is a well-formed, discoverable <c>domain/name</c> pack identifier.
-        /// </summary>
-        /// <remarks>
-        /// Stricter than <see cref="Utilities.IsValidDomainIdentifier"/> by one rule: a pack's segments must
-        /// begin with a lowercase letter, because AssetPackManager's discovery regex demands it, so a pack
-        /// created here is guaranteed to be found. Definition identifiers carry no such constraint.
-        /// </remarks>
-        public static bool IsValidIdentifier(string identifier)
-        {
-            return Utilities.IsValidDomainIdentifier(identifier)
-                   && identifier.Split('/').All(segment => segment[0] >= 'a' && segment[0] <= 'z');
-        }
-
-        /// <summary>
         /// Create a new development pack under <paramref name="modDevRoot"/>.
         /// </summary>
         /// <param name="modDevRoot">Directory that holds development packs (the writeable ModDev source path).</param>
@@ -55,11 +41,9 @@ namespace AssetPack.Common
 
             identifier = identifier.Trim();
 
-            if (!IsValidIdentifier(identifier))
-                throw new ArgumentException(
-                    $"'{identifier}' is not a valid pack identifier. Use the form domain/name, where each part " +
-                    "starts with a lowercase letter and contains only lowercase letters, digits, hyphens, or dots.",
-                    nameof(identifier));
+            var problem = IdentifierRules.DescribeProblem(IdentifierKind.Pack, identifier);
+            if (problem != null)
+                throw new ArgumentException($"'{identifier}' is not a valid pack identifier. {problem}", nameof(identifier));
 
             if (string.IsNullOrWhiteSpace(displayName))
                 throw new ArgumentException("Display name is required.", nameof(displayName));
@@ -67,10 +51,7 @@ namespace AssetPack.Common
             if (existingIdentifiers != null && existingIdentifiers.Contains(identifier))
                 throw new InvalidOperationException($"A pack with identifier '{identifier}' already exists.");
 
-            if (!Utilities.TryParseDomainAsset(identifier, out _, out var nameSegment) ||
-                string.IsNullOrWhiteSpace(nameSegment))
-                throw new ArgumentException($"Could not derive a directory name from identifier '{identifier}'.",
-                    nameof(identifier));
+            Utilities.TryParseDomainAsset(identifier, out _, out var nameSegment);
 
             var packDirectory = Path.Combine(modDevRoot, nameSegment);
             if (Directory.Exists(packDirectory))

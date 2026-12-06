@@ -5,7 +5,7 @@ namespace AssetPack.Common.Versioning
 {
     /// <summary>
     /// Represents a semantic version number in the format "major.minor.patch[a-z]" for comparison purposes.
-    /// Examples: "2024.1.0", "2024.1.2a", "2025.3.0b"
+    /// Examples: "0.6.0", "0.6.2a", "1.0.0b"
     /// </summary>
     public readonly struct PackVersion
     {
@@ -51,12 +51,12 @@ namespace AssetPack.Common.Versioning
         /// Human-readable statement of the accepted format, for validation messages.
         /// </summary>
         public const string FormatDescription =
-            "major.minor.patch, with an optional single lowercase letter (e.g. '2025.1.0' or '2025.1.0a'). " +
+            "major.minor.patch, with an optional single lowercase letter (e.g. '0.6.0' or '0.6.0a'). " +
             "Minor and patch are each below 100.";
 
-        // Anchored on purpose. An unanchored match reads "v2025.2.3-wip" as 2025.2.3 and orders the
+        // Anchored on purpose. An unanchored match reads "v0.6.3-wip" as 0.6.3 and orders the
         // pack by a number its author never wrote. The version is a comparison key, so a string it
-        // can't represent exactly has to be rejected, not approximated.
+        // can't represent exactly is rejected.
         private static Regex _versionRegex;
 
         /// <summary>
@@ -113,7 +113,7 @@ namespace AssetPack.Common.Versioning
         #region Helpers
 
         /// <summary>
-        /// Returns the first release of this minor series (major.minor.0). E.g. "2025.2.3".MinorStart() == "2025.2.0".
+        /// Returns the first release of this minor series (major.minor.0). E.g. "0.6.3".MinorStart() == "0.6.0".
         /// </summary>
         public PackVersion MinorStart()
         {
@@ -125,7 +125,7 @@ namespace AssetPack.Common.Versioning
 
         /// <summary>
         /// Returns the start of the next minor version (major.minor+1.0), used as the exclusive
-        /// upper bound for a tilde (~) constraint. E.g. "2025.2.3".NextMinor() == "2025.3.0".
+        /// upper bound for a tilde (~) constraint. E.g. "0.6.3".NextMinor() == "0.7.0".
         /// </summary>
         public PackVersion NextMinor()
         {
@@ -145,7 +145,7 @@ namespace AssetPack.Common.Versioning
 
         /// <summary>
         /// Returns the start of the next major version (major+1.0.0), used as the exclusive
-        /// upper bound for a caret (^) constraint. E.g. "2025.2.3".NextMajor() == "2026.0.0".
+        /// upper bound for a caret (^) constraint. E.g. "0.6.3".NextMajor() == "1.0.0".
         /// </summary>
         public PackVersion NextMajor()
         {

@@ -91,6 +91,23 @@ namespace AssetPack.Common.Dependencies
             }
         }
 
+        /// <summary>
+        /// The identifiers <paramref name="node"/> requires directly: <paramref name="declaredRequired"/>, the
+        /// implicit rr/game edge, and rr/game's own requirements, which come with it because rr/game is virtual.
+        /// </summary>
+        public static HashSet<string> DirectRequirements(IDependencyNode node, IEnumerable<string> declaredRequired)
+        {
+            var result = new HashSet<string>(declaredRequired);
+            result.UnionWith(ImplicitRequirementsFor(node));
+            if (result.Contains(PackIdentifierGame))
+            {
+                var game = CreateVirtualDependencies()[PackIdentifierGame];
+                foreach (var dep in game.Dependencies.Required)
+                    result.Add(DependencyInfo.Parse(dep, DependencyInfo.DependencyType.Required).Identifier);
+            }
+            return result;
+        }
+
         private static Dictionary<string, IDependencyNode> NodesWithVirtualDependencies(
             IReadOnlyDictionary<string, AssetPackInfo> packs)
         {

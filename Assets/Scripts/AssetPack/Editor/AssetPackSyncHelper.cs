@@ -147,7 +147,7 @@ namespace AssetPack.Editor
                 foreach (var file in Directory.EnumerateFiles(directory))
                 {
                     var relativePath = Normalize(Path.GetRelativePath(packDir, file));
-                    if (!PayloadFilter.Matches(relativePath) || IsOwnedByAnotherArtifact(relativePath))
+                    if (!PayloadFilter.Matches(relativePath) || IsExcludedFromPayload(relativePath))
                         continue;
 
                     yield return relativePath;
@@ -200,10 +200,14 @@ namespace AssetPack.Editor
             return hash;
         }
 
-        /// <summary>Matched exactly, so a Definitions.json in a subdirectory is ordinary payload.</summary>
-        private static bool IsOwnedByAnotherArtifact(string relativePath) =>
+        /// <summary>
+        /// Info.json and Definitions.json are artifacts of their own; Build.json is a build input that never ships.
+        /// Matched exactly, so a Definitions.json in a subdirectory is ordinary payload.
+        /// </summary>
+        private static bool IsExcludedFromPayload(string relativePath) =>
             relativePath.Equals(Filenames.Info, StringComparison.OrdinalIgnoreCase) ||
-            relativePath.Equals(Filenames.Definitions, StringComparison.OrdinalIgnoreCase);
+            relativePath.Equals(Filenames.Definitions, StringComparison.OrdinalIgnoreCase) ||
+            relativePath.Equals(Filenames.Build, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// Everything a build would destroy in <paramref name="destDir"/>. ModDev is not just output:
